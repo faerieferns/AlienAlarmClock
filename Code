@@ -1,0 +1,306 @@
+
+#include <Wire.h>
+#include <SPI.h>
+#include "RTClib.h"
+#include <CapacitiveSensor.h>
+#include <TM1637Display.h>
+
+
+//////////// display / clock /////////////
+
+#define CLK 7
+#define DIO 6
+
+RTC_DS3231 rtc;
+TM1637Display display(CLK, DIO);
+
+
+/////////// buzzer ///////////////
+
+const int buzzerPin = 8;
+bool isBuzzing = false;
+
+/////////// alarm /////////////
+
+bool hasTriggered = false;
+bool alarmSilenced = false;
+
+const int targetHour = 02;
+const int targetMinute = 13;
+
+/////////// button vars ///////////////
+
+int buttonPin = 9;
+bool wasPressed = false;
+bool isPressed = false;
+
+/////////// led screen ///////////////
+
+int cs = 3; // can be any digital pin
+
+// Control settings for the MAX7219 Driver for LED dot matrix (DONT CHANGE)
+int decodeMode = 9;
+int intensity = 10;
+int scanLimit = 8;
+int shutDown = 1;
+int displayTest = 15;
+
+
+/// Capacitive sensor ////
+
+CapacitiveSensor capSensor = CapacitiveSensor(4, 2);
+const int touchThreshold = 100;
+
+/// animation frames ///
+
+uint8_t idleFrame1[8] = {
+
+  B00000000,
+  B11000011,
+  B01000010,
+  B01000010,
+  B00000000,
+  B10100101,
+  B00011000,
+  B00000000
+
+};
+
+uint8_t idleFrame2[8] = {
+
+  B00000000,
+  B11000011,
+  B00000000,
+  B11000011,
+  B00000000,
+  B10100101,
+  B00011000,
+  B00000000
+
+};
+
+uint8_t alarmFrame1[8] = {
+
+  B11111111,
+  B11111111,
+  B10111101,
+  B10111101,
+  B11111111,
+  B11100111,
+  B11100111,
+  B11111111
+
+};
+
+uint8_t alarmFrame2[8] = {
+
+  B00000000,
+  B00000000,
+  B01000010,
+  B01000010,
+  B00000000,
+  B00011000,
+  B00011000,
+  B00000000
+
+};
+
+uint8_t petFrame1[8] = {
+
+  B11000011,
+  B00000000,
+  B00000000,
+  B01100001,
+  B00000000,
+  B00011000,
+  B00011000,
+  B00000000
+
+};
+
+uint8_t petFrame2[8] = {
+
+  B00000000,
+  B11000011,
+  B00000000,
+  B10000110,
+  B00000000,
+  B01001000,
+  B00110000,
+  B00000000
+
+};
+
+// idle animation
+unsigned long previousBlink = 0;
+const unsigned long blinkInterval = 500;
+
+bool isFrame1 = true;
+
+///////////////////////////////////////////// SETUP ////////////////////////////////////////////////////////////
+
+void setup() {
+
+  pinMode(buttonPin, INPUT);
+  pinMode(buzzerPin, OUTPUT);
+  pinMode(cs, OUTPUT);
+
+  Serial.begin(9600);
+  SPI.begin();
+
+  Wire.begin();
+  rtc.begin();
+
+   display.setBrightness(0x0f);
+
+  // clear the dot matrix
+  for (int i = 1; i<9; i++){
+    sendData(i, B00000000);
+  }
+
+
+// Disable display test mode
+sendData(0x0F, 0x00);
+
+// Enter shutdown mode while configuring
+sendData(0x0C, 0x00);
+
+// Configure MAX7219
+sendData(0x09, 0x00); // No BCD decoding
+sendData(0x0B, 0x07); // Scan all 8 rows
+sendData(0x0A, 0x05); // Set brightness
+
+// Clear display
+for (int i = 1; i <= 8; i++) {
+  sendData(i, 0x00);
+}
+
+// Turn display on
+sendData(0x0C, 0x01);
+
+}
+
+////////////////////////////////////////////// LOOP ///////////////////////////////////////////////////////////////
+
+void loop() {
+
+  /////////////// BUTTON //////////////////
+
+  wasPressed = isPressed;
+  isPressed = digitalRead(buttonPin);
+
+  // Detect button press
+  if (isPressed == true && wasPressed == false) {
+
+    delay(50);
+
+    alarmSilenced = true;
+    noTone(buzzerPin);
+    isBuzzing = false;
+
+    Serial.println("pressed");
+
+  }
+
+  /////////////// RTC //////////////////
+
+  DateTime now = rtc.now();
+
+  /////////////// ALARM //////////////////
+
+  if (now.hour() == targetHour &&
+    now.minute() == targetMinute &&
+    hasTriggered == false) {
+
+    hasTriggered = true;
+    alarmSilenced = false;
+
+    Serial.println("RING RING RING");
+}
+
+  /////////////// BUZZER //////////////////
+
+  if (hasTriggered == true && alarmSilenced == false) {
+
+    tone(buzzerPin, 500);
+    isBuzzing = true;
+
+  } else {
+
+    tone(buzzerPin, 0);
+    isBuzzing = false;
+
+  }
+
+
+
+  ////////////// TOUCH SENSOR ////////////////
+
+  long sensorValue = capSensor.capacitiveSensor(30);
+
+
+
+  ////////////// DISPLAY CLOCK ////////////////////
+
+
+  int hhmm = (now.twelveHour() * 100) + now.minute();
+
+  // Blink the center colon every second
+  uint8_t colon = (now.second() % 2 == 0) ? 0b01000000 : 0x00;
+  display.showNumberDecEx(hhmm, colon, false);
+
+   ////////////// ANIMATIONS ////////////
+
+if (sensorValue >= touchThreshold) {
+
+    alternateFrame(petFrame1, petFrame2);
+
+}
+else if (hasTriggered == true && alarmSilenced == false) {
+
+    alternateFrame(alarmFrame1, alarmFrame2);
+
+}
+else {
+
+    alternateFrame(idleFrame1, idleFrame2);
+
+}
+
+}
+
+void sendData(uint8_t address, uint8_t value) {
+  // signal that you are about to send data
+  digitalWrite(cs, LOW);
+  // send the address
+  SPI.transfer(address);
+  // send the value that should be saved at the address
+  SPI.transfer(value);
+  // signal that you are done sending data
+  digitalWrite(cs, HIGH);
+}
+
+void alternateFrame(uint8_t frame1[], uint8_t frame2[]) {
+
+    unsigned long currentMillis = millis();
+
+    if (currentMillis - previousBlink >= blinkInterval) {
+
+        previousBlink = currentMillis;
+
+        isFrame1 = !isFrame1;
+
+        uint8_t *currentFrame;
+
+        if (isFrame1) {
+            currentFrame = frame1;
+        }
+        else {
+            currentFrame = frame2;
+        }
+
+        for (int i = 1; i <= 8; i++) {
+            sendData(i, currentFrame[i - 1]);
+        }
+    }
+}
